@@ -23,3 +23,7 @@ Anthropic: Demystifying evals for AI agents (2026-01-09), A statistical approach
 noise in agentic coding evals (2026-02-05), Eval awareness in Claude Opus 4.6's BrowseComp performance (2026-03-06), Improving
 skill-creator (2026-03-03), How Anthropic enables self-service data analytics with Claude (2026-06-03), Building strong
 safety evaluations (2026-11-13). Statistics: Rogan and Gladen 1978; McNemar 1947; Wilson 1927; pass^k as in tau-bench.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
