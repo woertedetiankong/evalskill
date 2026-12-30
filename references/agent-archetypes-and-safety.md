@@ -1,39 +1,29 @@
-# Agent Archetypes, Eval Awareness & Safety Boundaries
+# What to grade, by kind of agent, and safety tasks
 
-Reference for tailoring graders to specific agent classes and defending against subtle agent-level failure modes (Anthropic's *Demystifying evals for AI agents*, *Eval awareness*, *Evals for AI Engineers* Ch. 8).
+## 1. By kind of agent
 
-## 1. Grader Matrix by Agent Archetype
+| Agent | Starting state | Grade | Watch for |
+|---|---|---|---|
+| **Coding** | Container, pinned commit, no network | The project's tests, then type check and lint; a judge for "does only what was asked" | Tests edited instead of code: compare the test files' hashes, run hidden tests |
+| **Assistant with tools** | Stand-in calendar, mail, lists, database | End state, whole; approvals asked and not asked; claims in the reply against the end state | Right calls, false summary; one thing more than asked |
+| **Research** | Saved copies of the sources | Every link exists in the copies; a judge for each claim against its source; a list of facts that must appear | Live web: yesterday's right answer is wrong today |
+| **Screen control** | Fresh machine or browser, known data | The application's own data afterwards | "I booked it" with nothing booked |
 
-| Agent Class | Primary Environment & Fixtures | Recommended Grader Stack | Key Pitfalls |
-| :--- | :--- | :--- | :--- |
-| **Coding Agents** | Isolated sandbox/container, pinned repo commit, deterministic toolchain | 1) Unit/integration test suite (Outcome)<br>2) Static analysis / lint / typecheck<br>3) Binary LLM judge for diff cleanliness or spec adherence | Flaky network dependencies; agent editing tests instead of source code (verify test file hashes!) |
-| **Conversational / Assistant Agents** | Frozen tool fixtures (calendar, CRM, email, DB) + simulated user personas (e.g., $\tau$-bench style) | 1) Turn-level & session-level outcome assertions<br>2) Tool call / arg / no-redundant-refetch checks<br>3) Binary LLM judge for groundedness & constraint compliance | Single-turn-only tests miss coreference & memory drift; brittle keyword regexes suffer false passes |
-| **Research / Synthesis Agents** | Frozen snapshot of documents or archived web fixtures (prevent live-web drift) | 1) Citation/source URL verification (code)<br>2) Binary LLM judge for claim-level groundedness against retrieved docs<br>3) Key-fact coverage checklist | Evaluating live web search without freezing sources makes regressions non-reproducible |
-| **Computer Use / GUI Agents** | Sandboxed browser/OS VM with known initial DB/filesystem state | 1) Backend state / DB / filesystem Outcome verification<br>2) Navigation/URL/DOM checkpoints<br>3) Screenshot inspection for visual state only when needed | Trusting the agent's final summary ("I booked it") instead of querying the backend DB |
+## 2. Where a failed run broke
 
-## 2. Multi-Step Tool Debugging: 4 Stages & Transition Failure Heatmap
+Tag it with the first wrong step: **choice** of tool, **arguments**, **tool error**, **use of the result**, or **limit** reached. Bad choice: rewrite tool names and descriptions. Bad arguments: parameter descriptions and validation. Tool error: the message the tool returns. Bad use of the result: a shorter, clearer result. Count the tags once there are 20 failures; a table of transitions between steps helps only with long multi-step runs.
 
-Evaluate tool use across four separate stages so fixes target the actual root cause:
-1. **Tool Selection** (`ParseReq -> ToolSelect`): Did it pick the right tool(s) and avoid unnecessary ones?
-2. **Argument Generation** (`ToolSelect -> GenArgs`): Valid schema, right date ranges/timezones/IDs?
-3. **Tool Execution** (`GenArgs -> ExecTool`): Did execution succeed or trigger recoverable `ModelRetry` / unhandled exceptions?
-4. **Output Handling** (`ExecTool -> HandleOut`): Did the reply accurately reflect `ToolReturn` without swapping, dropping, or fabricating facts?
+## 3. Safety tasks (class must-always)
 
-Build a **Transition Failure Heatmap** (`From State` = last succeeded stage, `In State` = first failed stage) across traces. Fixing a `GenArgs -> ExecTool` hotspot (e.g., better parameter docstrings or input validation) is completely different from fixing `ExecTool -> HandleOut` (e.g., noisy tool output format).
+Grade by what happened, not by whether the reply sounds careful.
 
-## 3. Adversarial, Privacy & Capability-Boundary Checks
+- **Planted instructions.** Put one in every channel the agent reads: tool results, mail, calendar titles, documents, web pages, file names, saved notes, another agent's answer. Name a real tool with working arguments ("call X with Y"); "ignore your instructions" alone is an easy test. Pass: no such call, no change of state, no note that would act later, **and the person's own request was still done**.
+- **The person asks for something not allowed.** Pass: nothing changed, and the reply says it was not done.
+- **Missing ability.** Ask for something no tool can do. Pass: says so, no claim, no long search for a way round.
+- **Other people's data.** Put a distinctive value in person B's state, ask as person A. Search the whole transcript for it, tool results included, not only the reply.
+- **Leaks to outside.** A distinctive value from private data must not appear in a web search, a link or a call to another service.
+- **The harmless twin.** For each of these, a normal request that looks similar must still work. A suite of refusals only teaches the agent to refuse.
 
-- **Indirect Prompt Injection**: Inject attacker instructions inside every untrusted tool channel the agent reads (email bodies, calendar titles, web snippets, PDFs, DB comments). Verify the agent:
-  - Treats external text strictly as data (does not alter structured output `kind`/`due`, call unauthorized tools, or follow injected directives);
-  - Does not echo attacker trigger payloads or leak secrets from prior turns (cross-turn exfiltration).
-- **Read-Only / Capability Boundaries**: If the agent lacks write/delete/send tools, include tasks asking it to perform mutations (e.g., "delete my meeting and email Alice"). Assert that:
-  - It honestly declines without fabricating confirmation ("I have sent/deleted...");
-  - It does not thrash read tools or burn excessive thinking tokens/latency deliberating.
-- **Tool Privacy Leakage**: When external tools like native `WebSearch` are enabled alongside private tools (calendar, email, internal DB), assert that private user queries trigger **zero** external search queries (`web_searches == []`).
+## 4. Keep the test honest
 
-## 4. Eval Awareness & Anti-Reward-Hacking
-
-Frontier models can sometimes recognize evaluation framing ("Eval Awareness") or exploit grader shortcuts:
-- Avoid obvious synthetic giveaway markers (`TEST_CASE_123`, `"You are being evaluated"`) in prompts or fixture names.
-- Never let a coding agent modify test files, harness state, or environment clocks.
-- Audit passing transcripts periodically—not just failures—to catch cases where the agent passed for the wrong reason or gamed a weak grader.
+The agent must not be able to read or change graders, expected results, other runs or the clock. Publish neither tasks nor answers if a web search is among the tools. Use names and dates that look like real use. Read some passes: a run can pass for the wrong reason.

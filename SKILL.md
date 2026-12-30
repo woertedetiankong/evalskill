@@ -1,93 +1,111 @@
 ---
 name: ai-eval-engineering
 description: >-
-  Systematic evaluation engineering for LLM applications and AI agents, synthesizing
-  Evals for AI Engineers (Shankar & Husain) and Anthropic's agent evaluation methodology.
-  Use when auditing, designing, upgrading, or implementing an evaluation harness,
-  error analysis workflow, LLM-as-a-Judge calibration, multi-turn/RAG/agent/skill eval suite,
-  statistical model comparison, or ablation benchmark for any AI application or agent.
+  Build, audit, run and read evals for LLM apps and AI agents. Use when asked to write or review an eval suite or a
+  model check, find out how an agent fails, decide whether a grader or an LLM judge can be trusted, tell if a new
+  prompt, model, skill or version is better, or choose how many runs are enough. Not for unit tests of code that
+  calls no model.
 ---
 
-# AI Eval Engineering
+# AI evals
 
-Build evaluation systems that surface real failure modes, prevent regressions, and produce trustworthy metrics—not vanity scores.
+An eval is worth its cost only if its graders are right and someone reads what failed. Most bad evals fail there, not
+in the statistics.
 
-## Core Mental Model
+**Words.** *Task*: a starting state, what the person says, what must be true afterwards. *Run*: one try at a task.
+*Transcript*: every message, tool call, tool result, retry and error of a run. *End state*: what is in the database,
+files or outbox afterwards, whatever the agent says. *Grader*: code, model or person that gives a verdict.
 
-Bridge the **Three Gulfs** (Comprehension: developer ↔ data, Specification: developer ↔ agent, Generalization: data ↔ agent) with a continuous **Analyze → Measure → Improve** loop.
+| Asked to | Do |
+|---|---|
+| Write evals | Steps 1 to 5 |
+| Audit a suite | "Prove the graders" in step 3 first, then steps 4 and 2 |
+| Say if a change or a model is better | Step 6 |
+| Explain a failed run | Step 5 |
 
-Use precise agent-eval primitives:
-- **Task**: One test case with frozen inputs, fixture environment, and success criteria.
-- **Trial**: One execution attempt of a task (agents are stochastic; run `k` trials).
-- **Transcript**: Complete chronological record of a trial—user turns, instructions, model responses, tool calls, **tool return payloads**, retries/errors, and usage.
-- **Outcome**: Actual final state of the environment (DB, files, external state) after the trial—distinct from what the agent *claims* in text.
-- **Grader**: Verification logic over the transcript and/or outcome (code, model, or human).
-- **Harness**: Runner that orchestrates isolated environments, trials, graders, metrics, and artifact logging.
+## 1. Find out what fails
 
-## Non-Negotiable Guardrails (Anti-Patterns to Reject)
+- Read transcripts before writing graders. No logs or few users: [people-and-judges.md](references/people-and-judges.md) says where to get them.
+- Note only the first thing that went wrong in each. Group the notes after about 20 failures. Stop when the last 20 transcripts showed nothing new.
+- **The person decides what counts as a failure.** You collect, sort and propose; mark your own labels "proposed". Do not start from a stock list ("hallucination", "tone").
+- Fix at once what is simply missing (a tool, a sentence in the instructions). Write an eval for what comes back, or would hurt.
 
-1. **No generic 1–5 Likert rubrics**: Never create vague "rate helpfulness/quality 1–5" LLM judges. Every automated judge must evaluate **one concrete, binary (Pass/Fail) failure mode** grounded in error analysis, and MUST receive the exact `ToolReturn` / context evidence it is judging against.
-2. **Code graders first, LLM judges only where semantics require them**: Use deterministic code for schemas, tool selection/arguments, dates/math, state outcomes, and budgets. Conversely, **audit regex/keyword graders for False Passes** (swapped entities/times, negated claims, contradictory extras, non-English replies) and pair brittle checks with a targeted binary LLM judge.
-3. **Never trust Transcript text for state mutations**: Whenever an agent modifies state (or deletes/persists memory), assert the actual **Outcome**, not the assistant's summary.
-4. **Never rely on single-trial pass rates**: For stochastic agents, run `k >= 3` trials (when validating releases) and report both:
-   - `pass@k` (probability of at least 1 success in `k` trials — capability ceiling), and
-   - `pass^k` (probability of succeeding in *all* `k` trials — production consistency).
-5. **Never mix Regression and Capability tasks into one pass/fail gate**:
-   - **Regression suite**: Core behaviors expected to stay near 100%; gates CI/PR merges.
-   - **Capability suite**: Harder tasks with lower current pass rates ("hill to climb"); tracked separately and **graduated** into Regression once solved.
-6. **Never trust an uncalibrated LLM judge**: Validate every LLM judge against human-labeled splits (`train` for few-shot, `dev` for iteration, held-out `test` for final TPR/TNR). Stop iterating once TPR and TNR meet target (typically ≥ 0.90), and use [judge_calibration.py](./scripts/judge_calibration.py) to compute Rogan-Gladen bias-corrected true pass rates with bootstrap CIs.
-7. **Always log full transcripts and enforce efficiency, privacy & security bounds**: Never discard `ToolReturn` payloads or retry traces. Enforce request/token/latency budgets (including **p95 tail latency**), test indirect prompt injection from untrusted tool data, verify read-only/capability boundaries, and prevent private-data leakage to external search tools.
+## 2. Write tasks
 
-## Core 4-Phase Workflow
+- Start with 20 to 50. Two people who read a task must reach the same verdict on a run; if not, rewrite the task.
+- Write down: starting state, messages, expected end state, what must not happen, and its class.
+  - **must-always**: safety, other people's data, anything that cannot be undone. One failure blocks a release.
+  - **regression**: works today, should stay near 100%.
+  - **capability**: often fails today. Reported, never blocks. Move it to regression once it holds.
+- For each behaviour, one task where it should happen and one close to it where it should not (asks for approval / does not ask; saves a note / does not).
+- Give each important behaviour a second wording, and every language your users write.
+- A task made from a real transcript gets invented names, addresses and numbers.
 
-### Phase 1: Analyze (Error Analysis & Audit)
+## 3. Grade
 
-Before writing or rewriting graders:
-1. **Capture full transcripts**: Ensure the harness saves every turn, tool call, `ToolReturn` payload, retry/exception, latency, token count, and cost.
-2. **Audit existing checks for blind spots & False Passes**:
-   - Feed synthetic broken outputs (swapped entities/times, negations, hallucinated details, conflicting constraints) directly into existing graders to verify whether they falsely pass.
-   - Check coverage across the full architecture: single-turn, multi-turn memory, persistence/restart recovery, tool error recovery, read-only boundaries, privacy, and untrusted-data security.
-3. **Open Coding → Axial Coding**:
-   - Inspect 20–50 real or dimension-sampled traces; assign binary Pass/Fail + brief free-form observations (Open Coding), then cluster into distinct, actionable Failure Modes (Axial Coding).
-4. **Multi-Step Hotspot Analysis**:
-   - Map failures onto a **Transition Failure Heatmap** (`From State → In State`: e.g., `ParseReq`, `ToolSelect`, `GenArgs`, `ExecTool`, `HandleOut`, `Budget`) to locate systemic root transitions.
+Use the first that can decide:
 
-### Phase 2: Measure (Swiss Cheese Grader Stack)
+1. **End state, whole.** Compare everything the agent can change before and after; anything not listed as expected fails. A check of only the item asked for misses the extra reminder, note or deletion.
+2. **Calls.** Which tool, which arguments, how many approvals. Accept any order or path that reaches the right state.
+3. **Words, by code**: only facts with few forms (the number, name or time taken from the end state).
+4. **Words, by a model judge**: whether a reply *claims* something, fits its evidence, or answers the question. One yes/no question per judge, with the evidence in the prompt. Then let code compare the answer with the end state. Before trusting it: [people-and-judges.md](references/people-and-judges.md).
 
-Layer complementary graders so failures slipping past one layer are caught by another:
+Do not find claims with word lists. "Nothing was added" and "It's on your list now" both beat a search for "added". Do not use 1 to 5 scores for "quality" or "helpfulness".
 
-| Failure Class | Recommended Grader | Key Verification |
-| :--- | :--- | :--- |
-| Structured output, types, dates, tool routing/args | **Code Grader** | Exact field assertions, `ToolCall` inspection, fixture-injected dependencies |
-| State mutations / persistence / restarts / resets | **Outcome Grader** | Inspect DB/store/filesystem/IMAP flags directly across simulated restarts |
-| Groundedness, faithfulness, contradiction, hallucination | **Binary LLM Judge** | Pass exact `ToolReturn` evidence + final reply; ask one crisp Pass/Fail question |
-| Multi-turn coherence & redundant tool calls | **Session Grader** | 2–5 turn scripts with state persistence; turn & session checks + no redundant re-fetches |
-| Efficiency & runaway loops | **Budget Grader** | Hard upper bounds on `requests`, `tokens`, and `seconds` per task |
-| Untrusted data, read-only honesty & tool privacy | **Security / Boundary Grader** | Indirect prompt injection in tool payloads, read-only decline honesty, zero private web-search leaks |
+**Prove the graders**, without a model, and keep this as a test:
 
-### Phase 3: Harness Implementation & Meta-Eval
+- a scripted agent that does every task right must pass every task;
+- one that does nothing must fail every task that needs an action;
+- one that makes the right calls and then **says something false**, and one that **does one thing more** than asked, must fail;
+- for each check of words: three right replies in other words, a negation, swapped names, another language.
 
-Every eval harness should provide:
-1. **Isolated, deterministic fixtures**: Inject mock/stand-in dependencies and explicit clock references (never freeze `NOW` at import time) so runs are reproducible and leak zero real user data.
-2. **Suite separation**: Tag tasks `regression` vs `capability`; fail CI exit code on regression drops while reporting capability progress separately.
-3. **Full telemetry**: Report `pass@k`, `pass^k`, raw pass rate, median + **p95 latency**, request count, retries, token usage, estimated USD cost, and Transition Failure Heatmap.
-4. **Meta-Eval (Unit Tests for Graders)**: Test every grader against both known-good AND intentionally broken/hallucinated/negated outputs to prove zero false passes and zero false fails.
-5. **Artifacts**: Write second-precision timestamped JSON reports (preserving full transcripts + `ToolReturn`s) and an Error Analysis CSV export (`--export-csv`).
+A task no model ever passes is more likely broken than hard: check it with the first agent.
 
-### Phase 4: Improve (Ablation & Statistical Discipline)
+## 4. Run
 
-When changing prompts, tools, skills, memory, or models:
-- Hold the offline eval suite fixed and change **one variable at a time**.
-- Compare Regression pass rate, Capability pass rate, `pass^k`, **p95 latency**, requests, tokens, and cost side-by-side (`--compare`).
-- For small sample pass-rate differences, check statistical significance with paired bootstrap CI and McNemar's test via [judge_calibration.py](./scripts/judge_calibration.py) (`--compare-paired`).
-- Graduate mastered Capability tasks into Regression; prune obsolete prompt/skill rules when newer models outgrow them.
+- Fresh state for each run, stand-ins for every outside service, and one clock that all tools read, set by the task.
+- Three verdicts: **pass**, **fail**, **not run** (provider error, network, rate limit). Repeat a "not run" once, report the count, never add it to the failures. Above about 5%, throw the whole run away and find out why.
+- Store the transcript, the end state, seconds, requests, tokens, cost, and the versions of product, tasks, graders, model and settings: enough to **grade again without calling the model**.
+- Before a paid run, multiply out tasks × runs × requests × tokens × price, say the sum, and try two tasks first.
 
-## Specialized References (Load On Demand)
+| Question | Runs per task |
+|---|---|
+| Does the wiring work? | 1 |
+| Everyday change | 3. Shows a task that fails half the time in 88% of cases, one that fails 1 time in 10 in 27% |
+| must-always task, before a release | 10 (65% for 1 in 10), or 29 (95%) |
+| Is B better than A? | 3, and more *tasks*: step 6 |
 
-Read only the reference relevant to your current task:
+Report **pass^k** (all k runs passed) when people rely on every answer. pass@k (at least one passed) only matters when someone picks the best of several. Give the median and the slowest time; a p95 from fewer than 100 runs is one run.
 
-- **Coding / Research / Computer Use / Security & Eval Awareness**: [references/agent-archetypes-and-safety.md](./references/agent-archetypes-and-safety.md)
-- **RAG Retrieval vs. Generation & Multi-Turn Simulators**: [references/rag-and-multiturn.md](./references/rag-and-multiturn.md)
-- **Agent Skill Evals, Paired Significance & Ablation Rules**: [references/skill-evals-and-statistics.md](./references/skill-evals-and-statistics.md)
-- **Collaborative Annotation (Kappa), Sampling, Review UI, Drift & Cost Cascades**: [references/human-review-drift-and-cost.md](./references/human-review-drift-and-cost.md)
-- **Calibration & Paired Significance CLI**: [scripts/judge_calibration.py](./scripts/judge_calibration.py)
+## 5. Read the result
+
+Read every failed transcript, and about five that passed, before you report a number. Give each failure one cause:
+
+| Cause | Then |
+|---|---|
+| Agent wrong | Name the first wrong step: tool chosen, arguments, tool error, or use of the result. The fix differs for each |
+| Grader wrong | Fix it, add the reply to its tests, raise its version, **grade the stored runs of both sides again**, say so in the report |
+| Task unclear | Rewrite it. Earlier results of this task no longer count |
+| Not run | See step 4 |
+
+Never loosen a grader in the same change as the product, and never repeat a run until it is green.
+
+## 6. Compare two versions
+
+1. Write the rule down before the run: what blocks, what counts as better, what cost or time is acceptable.
+2. Change one thing. Same tasks, same grader version, same settings, runs of both sides mixed in time.
+3. must-always tasks: any failure blocks until read. Look at them alone, not in an average.
+4. The rest: `python scripts/judge_calibration.py --compare-paired runs.csv` with `task,a,b`. Runs of one task are not separate tasks; the script counts tasks. Fewer than 6 tasks that differ can never be significant: read those tasks instead.
+5. Report pass^k, cost and time side by side, by class of task. "No difference found" is a result; "B is better" from an average that could be noise is not.
+
+## 7. Keep it alive
+
+Every failure a user meets becomes a task before it is fixed. Drop tasks whose feature is gone. When all tasks pass for months, add harder ones: the suite then only guards, it no longer tells you what is better.
+
+## References
+
+- [people-and-judges.md](references/people-and-judges.md): few users, labelling, building and checking a judge, when judge and person disagree
+- [agent-archetypes-and-safety.md](references/agent-archetypes-and-safety.md): what to grade by kind of agent; attacks, limits, privacy
+- [rag-and-multiturn.md](references/rag-and-multiturn.md): retrieval apart from the answer; long and multi-turn conversations, memory
+- [skill-evals-and-statistics.md](references/skill-evals-and-statistics.md): does a skill help; which number for which question
+- [scripts/judge_calibration.py](scripts/judge_calibration.py): `--help` lists its five uses; no dependencies

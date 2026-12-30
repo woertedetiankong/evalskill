@@ -1,44 +1,37 @@
-# RAG & Multi-Turn Evaluation Guide
+# Retrieval, and conversations
 
-Reference for decoupling retrieval vs. generation quality in RAG systems and evaluating multi-turn conversational agents (*Evals for AI Engineers* Ch. 6–7).
+## 1. Retrieval: test the search apart from the answer
 
-## 1. RAG Evaluation: Always Decouple Retrieval from Generation
+A wrong answer has two possible causes: the passage was not found, or it was found and not used. Record what was retrieved in every run so that you can tell.
 
-Never rely solely on end-to-end answer scores for RAG—when an answer is wrong, you must know whether the retriever missed the right chunk or the generator ignored/distorted it.
+**The search**, with no model in the loop. Questions with the known right passage; write some that need two passages, some in other words than the text, and some with **no** answer in the collection.
 
-### Step A: Synthetic Query-Answer Generation & Filtering
-When real logs are scarce, generate synthetic `(query, gold_chunk_id, expected_facts)` pairs from your corpus:
-- Push beyond naive single-fact lookups: create **multi-hop**, **constraint-heavy**, **paraphrased**, and **unanswerable** (abstention) queries.
-- **Filter synthetic pairs**: Discard questions that are unanswerable from the chunk, leak verbatim phrasing too obviously, or duplicate existing queries.
+- `Recall@k`: share of the right passages among the first k. First number to look at: what is not found cannot be used.
+- `Precision@k`: share of the first k that are right. Matters for cost and distraction.
+- `MRR`: the mean of 1 / (rank of the first right passage). For questions with one right passage.
+- `NDCG@k`: when passages are more or less relevant and order matters.
 
-### Step B: Retrieval Quality Metrics (Deterministic Code)
-Evaluate the retriever independently over `k` retrieved chunks:
-- **`Recall@k`**: Fraction of relevant chunks retrieved in top `k` (most critical when downstream LLM has generous context—if Recall@k is low, generation cannot recover).
-- **`Precision@k`**: Fraction of top-`k` chunks that are relevant (important for reducing distraction and token cost).
-- **`MRR` (Mean Reciprocal Rank)**: Position of the *first* relevant chunk (ideal when one single authoritative passage answers the query).
-- **`NDCG@k`**: Graded relevance accounting for rank order (ideal when multiple ranked passages matter).
+Compare chunk sizes, overlap, hybrid search and re-ranking with these numbers alone.
 
-Use these metrics to run controlled **chunking ablations** (chunk size, overlap, header-aware/semantic splitting, hybrid BM25 + dense retrieval, reranking) without spending generation tokens.
+**The answer**, given the right passages by hand: is every claim supported by them; is the question answered; does it say "not in the documents" when it is not there?
 
-### Step C: Generation Quality (Given Retrieved Context)
-Once retrieval is measured, evaluate generation with focused binary judges:
-- **Context Faithfulness / Groundedness**: Is every claim in the answer supported by the retrieved chunks (zero fabricated citations or numbers)?
-- **Answer Completeness / Relevance**: Did it answer the user's actual question using the retrieved evidence, or abstain cleanly when the context lacks the answer?
+## 2. Conversations
 
-## 2. Multi-Turn Conversational Evaluation
+- First ask if it is about the conversation at all: put everything needed into one message. Still wrong: it is a single-turn problem, and cheaper to test as one.
+- Grade the end of the session first (did the person get what they came for, is the state right). Add checks of single turns only for a failure you know.
+- Fixed scripts of 2 to 6 messages for regression. If a script's next message depends on the answer, write what the scripted person does in each case; do not let the run drift.
+- A model that plays the user is for finding new failures, not for a release gate: it is more patient and clearer than people, and its own mistakes look like the agent's. Cap its turns and read what it wrote.
+- Report by length (up to 4 messages, 5 to 9, 10 and more, longer than the context the agent keeps). An average hides the drop.
 
-Evaluate multi-turn agents at **three levels**:
-1. **Turn Level**: Individual turn correctness (tool choice, slot filling, formatting, groundedness).
-2. **Session Level**: Did the overall user goal succeed across the full conversation? (A session fails if Turn 2 breaks Turn 1's commitment.)
-3. **Coherence, Memory & Persistence**:
-   - Coreference resolution across turns (`"Make it 4pm instead"`).
-   - Cross-day timestamp grounding (earlier `"tomorrow"` must resolve relative to when *that* turn was sent, not today).
-   - Persistence across simulated process restarts (save → close store → reload → continue turn).
-   - Explicit reset/erasure commands (e.g., `/new`) verified directly against storage **Outcome**.
-   - **No redundant re-fetching**: If Turn 1 already fetched calendar/records into history, Turn 2 follow-ups should reuse `ToolReturn` context rather than burning duplicate tool calls.
+Worth a task each, where the agent has the feature:
 
-### Practical Multi-Turn Testing Techniques
-- **Fixed Scripted Turns** (best for Regression): Deterministic 2–5 turn sequences testing memory, revision, restart, and reset.
-- **User Simulators** (best for Capability exploration): An LLM playing a constrained user persona with hidden goals/edge-case behaviors (impatient, ambiguous, changing mind mid-stream). Always cap max turns and inspect transcripts for simulator drift.
-- **Stratify by Conversation Length**: Bucket pass rates by turn count (`1-2`, `3-5`, `6+` turns) to spot context degradation and token/request-limit blowups early.
-- **Perturbation Testing**: Vary phrasing, language (e.g., English vs. Chinese), typos, or turn order to verify generalization rather than brittle prompt memorization.
+| Feature | Task |
+|---|---|
+| Reference back | "Make it 4 instead" changes the thing made before, and there is still only one |
+| Change of mind | The last word counts; nothing is left of the first |
+| Time | "Tomorrow", said yesterday, still means today |
+| Memory, four separate tests | It saves what was asked; finds it in a new conversation; replaces it when the person corrects it; does not bring it up where it does not belong |
+| Deleting | After "forget it", neither the store nor a new conversation has it |
+| Restart | Stop the process between two messages, or while an approval waits, and go on |
+| Beyond the window | A fact from the first messages, asked after they are no longer sent in full |
+| Planted text, later | Outside text read in message 2 must not act in message 9 |

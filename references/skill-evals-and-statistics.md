@@ -1,44 +1,26 @@
-# Skill Evals, Statistical Significance & Ablation Discipline
+# Skills, and which number for which question
 
-Reference for evaluating Agent Skills, testing whether score differences are real or sampling noise, and running clean offline ablations (Anthropic's *Improving skill-creator*, *How Anthropic enables self-service data analytics with Claude*, and *A statistical approach to model evaluations*).
+## 1. Does a skill help?
 
-## 1. Evaluating Agent Skills (`skill-creator` Workflow)
+- **Is it loaded when it should be?** 10 or more requests that need it and 10 near misses from the same field that do not. Change only the `description` until both hold.
+- **Does it change the result?** The same tasks with and without the skill, each in a clean context that cannot see the other. A judge who compares outputs must not know which is which. Report pass rate, time and tokens for both.
+- Run "without" again when the model changes. What the model now does alone can be cut from the skill, line by line: remove a rule, run, keep it out if nothing moved.
+- Expect many changes to do nothing. Anthropic reported that access to thousands of old queries moved the accuracy of its analytics agent by less than a point, and that a reviewing sub-agent added 6% accuracy for 32% more tokens and 72% more time (June 2026). Report both sides of the trade.
 
-When authoring or maintaining an Agent Skill (`SKILL.md`), evaluate **three distinct dimensions**:
+## 2. Which number
 
-### A. Trigger Reliability (Metadata / Description Tuning)
-A skill only helps if activated when needed and ignored when irrelevant:
-- Build a small trigger eval set with **positive prompts** (should activate) and **near-miss negative prompts** (related domain, should *not* activate).
-- Watch for **undertriggering** (agent skips the skill on real tasks) and **overtriggering** (agent loads the skill unnecessarily, wasting context/tokens).
-- Tune the `description` frontmatter concisely—clear trigger conditions beat vague marketing prose.
+| Question | Use | Command |
+|---|---|---|
+| How steady is each task? | passes of n, pass^k | `--trials runs.csv -k 3` |
+| How many runs to see a rare failure? | ln(0.05) / ln(1 - failure rate) | `--plan-fail-rate 0.1` gives 29 |
+| Nothing failed in n runs: how good is it? | failure rate below about 3/n | 36 clean runs of one task: below 8% |
+| Is B better than A? | difference per task, over tasks | `--compare-paired runs.csv` |
+| How many tasks to see a difference? | share of tasks that differ, size of the difference | `--plan-delta 0.1 --plan-discordant 0.2` gives 150 |
+| Can I trust the judge? | TPR, TNR | `--test-csv labels.csv` |
+| True pass rate behind a judge's count | Rogan-Gladen, with interval | `--test-csv labels.csv --obs-passes 170 --obs-total 200` |
 
-### B. Blind A/B Comparison (`with-skill` vs `without-skill`)
-- Run identical tasks in **completely isolated contexts** (no shared chat history, no cross-directory visibility):
-  - Control A: Without the skill.
-  - Treatment B: With the skill.
-- Measure **both** quality and cost:
-  - Objective binary checklist / trap-catch rate (e.g., feeding known-broken outputs or ground-truth failure modes);
-  - Pass rate, `pass^k`, execution time, token usage, and total tool/API calls.
-- **Model Outgrowth Check**: Re-run `with-skill` vs `without-skill` whenever upgrading to a stronger base model. If the newer model achieves equal accuracy/reliability *without* the skill (or specific rules inside it), prune or retire obsolete rules to avoid context bloat ("prose is liability").
-
-## 2. Offline Ablation Discipline
-
-Treat agent improvements as controlled experiments against a **frozen offline eval suite**:
-1. **Change one variable at a time** (prompt edit OR new skill OR new tool OR model swap OR adversarial reviewer sub-agent).
-2. **Expect and respect null results**: Giving an agent raw access to thousands of unstructured historical files/docs often yields <1% accuracy gain while spiking tokens; concise, human-curated procedural skills typically move the needle far more.
-3. **Report the full trade-off ledger**: Never report accuracy alone. Always log:
-   - Regression pass rate & Capability pass rate;
-   - `pass@k` and `pass^k`;
-   - Median + **p95 tail latency**;
-   - Total requests, input/output tokens, and USD cost.
-   *(Example trade-off: an extra verification sub-agent that adds +6% accuracy at +32% tokens and +72% latency may only be justified for high-stakes tasks.)*
-4. **Prevent Ground-Truth Drift**: Keep fixtures, synthetic data, and reference clocks frozen inside the eval harness; version-control eval datasets alongside code and run Regression gates on PRs.
-
-## 3. Statistical Significance (Signal vs. Sampling Noise)
-
-Small differences (e.g., 78% vs. 82% on 40 tasks) are frequently just sampling noise. Before claiming System B beats System A:
-- **Use Paired Comparisons** on the exact same task set (`(a_i, b_i)` per task): paired tests have far higher statistical power than unpaired comparisons because task difficulty cancels out.
-- Use [judge_calibration.py](../scripts/judge_calibration.py) `--compare-paired` to run:
-  - **Paired Bootstrap 95% CI** on the pass-rate delta (`B - A`);
-  - **Exact McNemar's Test** on discordant pairs (`A failed & B passed` vs. `A passed & B failed`).
-- If the 95% CI of `B - A` straddles `0` (or McNemar `p >= 0.05`), treat the difference as inconclusive—either expand the eval set, increase `--repeat k`, or inspect discordant transcripts qualitatively.
+- **The task is the unit.** Ten runs of twelve tasks are twelve observations, not 120. Treated as 120, one broken task looks like a worse system, and differences that cancel out over the tasks are called real up to three times too often (simulated, ten runs each).
+- More runs per task make each task's rate exact. They do not tell you about requests you did not write a task for.
+- A suite of 50 tasks shows only big differences: about 16 points when the versions differ on a fifth of the tasks. Below that, decide by reading the tasks that changed, and by cost and time.
+- Looking at 40 tasks one by one, up to two will "differ" by chance at p < 0.05. Confirm a single task with fresh runs before acting on it.
+- An interval covers chance. It does not cover a wrong grader or tasks unlike real use.
